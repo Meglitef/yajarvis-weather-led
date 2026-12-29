@@ -8,10 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 use url::Url;
 
-pub const ALLOWED_HOSTS: &[&str] = &[
-    "api.open-meteo.com",
-    "geocoding-api.open-meteo.com",
-];
+pub const ALLOWED_HOSTS: &[&str] = &["api.open-meteo.com", "geocoding-api.open-meteo.com"];
 pub const GEO_CACHE_FILE: &str = "geo-cache.json";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -296,9 +293,8 @@ pub async fn fetch_weather(
         if let Some(cached) = cache.get(&key).copied() {
             (cached, trimmed.to_string())
         } else {
-            let mut geo_url = validate_allowed_url(
-                "https://geocoding-api.open-meteo.com/v1/search",
-            )?;
+            let mut geo_url =
+                validate_allowed_url("https://geocoding-api.open-meteo.com/v1/search")?;
             geo_url
                 .query_pairs_mut()
                 .append_pair("name", trimmed)
@@ -318,7 +314,14 @@ pub async fn fetch_weather(
             let (found, name) = parse_geocoding_json(&json)?;
             cache.insert(key, found);
             let _ = save_geo_cache(data_dir, &cache);
-            (found, if name.is_empty() { trimmed.to_string() } else { name })
+            (
+                found,
+                if name.is_empty() {
+                    trimmed.to_string()
+                } else {
+                    name
+                },
+            )
         }
     };
 
@@ -378,12 +381,24 @@ mod tests {
         assert_eq!(map_wmo_to_effect(0, 0.0, 0.0, 1.0).0, WeatherEffect::Clear);
         assert_eq!(map_wmo_to_effect(2, 0.0, 0.0, 2.0).0, WeatherEffect::Clouds);
         assert_eq!(map_wmo_to_effect(61, 1.5, 0.0, 3.0).0, WeatherEffect::Rain);
-        assert_eq!(map_wmo_to_effect(71, 0.0, 0.5, 2.0).0, WeatherEffect::SnowLight);
+        assert_eq!(
+            map_wmo_to_effect(71, 0.0, 0.5, 2.0).0,
+            WeatherEffect::SnowLight
+        );
         assert_eq!(map_wmo_to_effect(75, 0.0, 2.0, 3.0).0, WeatherEffect::Snow);
-        assert_eq!(map_wmo_to_effect(95, 3.0, 0.0, 12.0).0, WeatherEffect::Storm);
+        assert_eq!(
+            map_wmo_to_effect(95, 3.0, 0.0, 12.0).0,
+            WeatherEffect::Storm
+        );
         // Осадки при ветре >= 7 м/с превращаются в метель/косой дождь
-        assert_eq!(map_wmo_to_effect(73, 0.0, 1.5, 8.5).0, WeatherEffect::Blizzard);
-        assert_eq!(map_wmo_to_effect(63, 2.0, 0.0, 7.0).0, WeatherEffect::Blizzard);
+        assert_eq!(
+            map_wmo_to_effect(73, 0.0, 1.5, 8.5).0,
+            WeatherEffect::Blizzard
+        );
+        assert_eq!(
+            map_wmo_to_effect(63, 2.0, 0.0, 7.0).0,
+            WeatherEffect::Blizzard
+        );
     }
 
     #[test]

@@ -98,7 +98,12 @@ impl Plugin for WeatherLedPlugin {
                     if phrase.contains("какой эффект сейчас") {
                         let effect = snapshot
                             .read()
-                            .map(|s| s.override_effect.unwrap_or(s.weather.effect).label().to_string())
+                            .map(|s| {
+                                s.override_effect
+                                    .unwrap_or(s.weather.effect)
+                                    .label()
+                                    .to_string()
+                            })
                             .unwrap_or_else(|_| "неизвестно".to_string());
                         return Ok(json!({ "reply": format!("Сейчас активен эффект: {effect}.") }));
                     }
@@ -115,7 +120,10 @@ impl Plugin for WeatherLedPlugin {
                 "tool" => {
                     let name = payload.get("name").and_then(Value::as_str).unwrap_or("");
                     if name == "weather_led_status" {
-                        let snap = snapshot.read().map_err(|_| "snapshot lock".to_string())?.clone();
+                        let snap = snapshot
+                            .read()
+                            .map_err(|_| "snapshot lock".to_string())?
+                            .clone();
                         let active_fx = snap.override_effect.unwrap_or(snap.weather.effect).label();
                         return Ok(json!({
                             "enabled": snap.enabled,
@@ -182,7 +190,12 @@ fn data_dir_from_init(init: &Init) -> PathBuf {
 fn info_city_from_init(init: &Init) -> String {
     serde_json::to_value(&init.info)
         .ok()
-        .and_then(|v| v.get("city").and_then(Value::as_str).map(str::trim).map(str::to_string))
+        .and_then(|v| {
+            v.get("city")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .map(str::to_string)
+        })
         .unwrap_or_default()
 }
 
@@ -193,18 +206,22 @@ fn spawn_runtime_loop(
     dialog_active: Arc<RwLock<bool>>,
     mut cmd_rx: mpsc::UnboundedReceiver<RuntimeCmd>,
 ) {
+    const PREVIEW_TTL: Duration = Duration::from_secs(90);
+    const EFFECT_TTL: Duration = Duration::from_secs(60);
+
     tokio::spawn(async move {
         #[cfg(target_os = "linux")]
-        let (mut guard, fb_available) = match framebuffer::LinuxFb::open(
-            "/dev/fb0",
-            "/sys/class/graphics/fb0",
-        ) {
-            Ok(fb) => (PanelGuard::new(Box::new(fb) as Box<dyn FrameBuffer>), true),
-            Err(err) => {
-                eprintln!("weather-led: fallback to MockFb ({err})");
-                (PanelGuard::new(Box::new(MockFb::default()) as Box<dyn FrameBuffer>), false)
-            }
-        };
+        let (mut guard, fb_available) =
+            match framebuffer::LinuxFb::open("/dev/fb0", "/sys/class/graphics/fb0") {
+                Ok(fb) => (PanelGuard::new(Box::new(fb) as Box<dyn FrameBuffer>), true),
+                Err(err) => {
+                    eprintln!("weather-led: fallback to MockFb ({err})");
+                    (
+                        PanelGuard::new(Box::new(MockFb::default()) as Box<dyn FrameBuffer>),
+                        false,
+                    )
+                }
+            };
 
         #[cfg(not(target_os = "linux"))]
         let (mut guard, fb_available) = (
@@ -218,6 +235,8 @@ fn spawn_runtime_loop(
 
         let mut engine = WeatherEngine::new(0x5EED_2026);
         let mut preview_frame: Option<Frame> = None;
+        let mut preview_until: Option<Instant> = None;
+        let mut override_until: Option<Instant> = None;
         let mut frame_ticker = tokio::time::interval(Duration::from_millis(33)); // ~30 FPS
         let mut last_weather_fetch = Instant::now() - Duration::from_secs(3600);
 
@@ -229,6 +248,8 @@ fn spawn_runtime_loop(
                     }
                     RuntimeCmd::Off => {
                         preview_frame = None;
+                        preview_until = None;
+                        override_until = None;
                         let _ = guard.release_if_ours();
                         if let Ok(mut g) = snapshot.write() {
                             g.enabled = false;
@@ -236,18 +257,49 @@ fn spawn_runtime_loop(
                             g.panel_state = PanelState::Off;
                         }
                     }
+                    RuntimeCmd::ResumeWeather => {
+                        preview_frame = None;
+                        preview_until = None;
+                        override_until = None;
+                        if let Ok(mut g) = snapshot.write() {
+                            g.enabled = true;
+                            g.override_effect = None;
+                        }
+                    }
                     RuntimeCmd::SetOverrideEffect(fx) => {
+                        preview_frame = None;
+                        preview_until = None;
+                        override_until = fx.map(|_| Instant::now() + EFFECT_TTL);
                         if let Ok(mut g) = snapshot.write() {
                             g.enabled = true;
                             g.override_effect = fx;
                         }
                     }
-                    RuntimeCmd::SetCalibrationPreview(frame) => {
-                        preview_frame = frame.map(|f| clamp_frame(&f));
-                        if let Ok(mut g) = snapshot.write() {
-                            g.enabled = true;
+                    RuntimeCmd::SetCalibrationPreview(frame) => match frame {
+                        Some(f) => {
+                            preview_frame = Some(clamp_frame(&f));
+                            preview_until = Some(Instant::now() + PREVIEW_TTL);
+                            if let Ok(mut g) = snapshot.write() {
+                                g.enabled = true;
+                            }
                         }
-                    }
+                        None => {
+                            preview_frame = None;
+                            preview_until = None;
+                        }
+                    },
+                }
+            }
+
+            let now = Instant::now();
+            if preview_until.is_some_and(|t| now >= t) {
+                preview_frame = None;
+                preview_until = None;
+            }
+            if override_until.is_some_and(|t| now >= t) {
+                override_until = None;
+                if let Ok(mut g) = snapshot.write() {
+                    g.override_effect = None;
                 }
             }
 
@@ -286,7 +338,9 @@ fn spawn_runtime_loop(
                             if let Ok(mut g) = snapshot.write() {
                                 g.weather = fetched;
                                 g.last_error = None;
-                                g.override_effect = None;
+                                if override_until.is_none() {
+                                    g.override_effect = None;
+                                }
                             }
                         }
                         Err(err) => {
@@ -328,8 +382,7 @@ fn spawn_runtime_loop(
                 engine.render_frame(&params, &cal)
             };
 
-            let now = Instant::now();
-            match guard.present_at(&frame, now, settings.yield_dialog) {
+            match guard.present_at(&frame, Instant::now(), settings.yield_dialog) {
                 Ok(state) => {
                     if let Ok(mut g) = snapshot.write() {
                         g.panel_state = state;
@@ -375,6 +428,7 @@ async fn main() {
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let panel_ctx = PanelContext {
+            cal_cursor: Arc::new(RwLock::new(0)),
             data_dir: data_dir.clone(),
             snapshot: Arc::clone(&snapshot),
             cmd_tx: cmd_tx.clone(),

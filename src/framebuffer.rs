@@ -260,7 +260,10 @@ mod tests {
         desired[0] = 200;
         desired[3] = 150;
 
-        assert_eq!(guard.present_at(&desired, t0, true).unwrap(), PanelState::Yielded);
+        assert_eq!(
+            guard.present_at(&desired, t0, true).unwrap(),
+            PanelState::Yielded
+        );
         assert_eq!(guard.fb.writes, 0);
 
         assert_eq!(
@@ -277,8 +280,8 @@ mod tests {
         assert_eq!(guard.fb.buffer[8], 12);
     }
 
-        #[test]
-        #[test]
+    #[test]
+    #[test]
     fn panel_guard_state_transitions_via_state_method() {
         let mut guard = PanelGuard::new(MockFb::default());
         assert_eq!(guard.state(), PanelState::Off);
@@ -291,12 +294,19 @@ mod tests {
         let t0 = Instant::now();
 
         // Внутри окна тишины 400 мс после диалога панель остаётся в Yielded
-        assert_eq!(guard.present_at(&frame, t0, true).unwrap(), PanelState::Yielded);
+        assert_eq!(
+            guard.present_at(&frame, t0, true).unwrap(),
+            PanelState::Yielded
+        );
         assert_eq!(guard.state(), PanelState::Yielded);
 
         // После истечения QUIET_DURATION переходим в Showing
         let state = guard
-            .present_at(&frame, t0 + QUIET_DURATION + Duration::from_millis(50), true)
+            .present_at(
+                &frame,
+                t0 + QUIET_DURATION + Duration::from_millis(50),
+                true,
+            )
             .unwrap();
         assert_eq!(state, PanelState::Showing);
         assert_eq!(guard.state(), PanelState::Showing);

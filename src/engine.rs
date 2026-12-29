@@ -1,6 +1,8 @@
 use crate::calibration::CalibrationData;
 use crate::config::MAX_CHANNEL;
-use crate::framebuffer::{BYTES_PER_PIXEL, FB_BYTES, Frame, LOGO_START, PANEL_LED_COUNT, clamp_frame};
+use crate::framebuffer::{
+    BYTES_PER_PIXEL, FB_BYTES, Frame, LOGO_START, PANEL_LED_COUNT, clamp_frame,
+};
 
 pub const GRID_W: usize = PANEL_LED_COUNT; // 84
 pub const GRID_H: usize = 16;
@@ -46,12 +48,12 @@ impl WeatherEffect {
 #[derive(Debug, Clone, Copy)]
 pub struct RenderParams {
     pub effect: WeatherEffect,
-    pub intensity: f32,      // 0.0..=1.0
-    pub wind_ms: f32,        // м/с
-    pub wind_dir_deg: f32,   // 0..=360
-    pub temp_c: f32,         // °C
+    pub intensity: f32,    // 0.0..=1.0
+    pub wind_ms: f32,      // м/с
+    pub wind_dir_deg: f32, // 0..=360
+    pub temp_c: f32,       // °C
     pub is_day: bool,
-    pub brightness: u8,      // 1..=30
+    pub brightness: u8, // 1..=30
     pub night_dim: bool,
     pub is_night_msk: bool,
     pub mirror: bool,
@@ -114,7 +116,11 @@ pub struct WeatherEngine {
 
 impl WeatherEngine {
     pub fn new(seed: u64) -> Self {
-        let base = if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed };
+        let base = if seed == 0 {
+            0x9E37_79B9_7F4A_7C15
+        } else {
+            seed
+        };
         let mut eng = Self {
             rng: base,
             flash_rng: base ^ 0xA5A5_A5A5_5A5A_5A5A,
@@ -139,7 +145,11 @@ impl WeatherEngine {
         (Self::next_u32_from(&mut self.rng) as f32) / (u32::MAX as f32)
     }
 
-    pub(crate) fn step_flash_with_threshold(&mut self, flashes: bool, trigger_threshold: f32) -> f32 {
+    pub(crate) fn step_flash_with_threshold(
+        &mut self,
+        flashes: bool,
+        trigger_threshold: f32,
+    ) -> f32 {
         if !flashes {
             self.flash_energy = 0.0;
             return 0.0;
@@ -158,7 +168,13 @@ impl WeatherEngine {
         current
     }
 
-    fn seed_particles(&mut self, effect: WeatherEffect, intensity: f32, wind_ms: f32, wind_dir_deg: f32) {
+    fn seed_particles(
+        &mut self,
+        effect: WeatherEffect,
+        intensity: f32,
+        wind_ms: f32,
+        wind_dir_deg: f32,
+    ) {
         let count = match effect {
             WeatherEffect::Clear | WeatherEffect::Clouds => 0,
             WeatherEffect::SnowLight => 18 + (intensity * 18.0) as usize,
@@ -168,7 +184,11 @@ impl WeatherEngine {
             WeatherEffect::Storm => 48 + (intensity * 48.0) as usize,
         };
 
-        let dir_sign = if (wind_dir_deg % 360.0) < 180.0 { 1.0 } else { -1.0 };
+        let dir_sign = if (wind_dir_deg % 360.0) < 180.0 {
+            1.0
+        } else {
+            -1.0
+        };
         let wind_vx = dir_sign * (wind_ms.clamp(0.0, 25.0) * 0.45);
 
         self.particles.clear();
@@ -179,12 +199,8 @@ impl WeatherEngine {
                 WeatherEffect::Rain | WeatherEffect::Storm => {
                     (wind_vx * 0.3, 1.4 + self.next_f32() * 1.2, 1.0)
                 }
-                WeatherEffect::SnowLight => {
-                    (wind_vx * 0.15, 0.25 + self.next_f32() * 0.25, 0.8)
-                }
-                WeatherEffect::Snow => {
-                    (wind_vx * 0.25, 0.45 + self.next_f32() * 0.55, 1.2)
-                }
+                WeatherEffect::SnowLight => (wind_vx * 0.15, 0.25 + self.next_f32() * 0.25, 0.8),
+                WeatherEffect::Snow => (wind_vx * 0.25, 0.45 + self.next_f32() * 0.55, 1.2),
                 WeatherEffect::Blizzard => {
                     (wind_vx + dir_sign * 1.8, 1.1 + self.next_f32() * 1.1, 1.3)
                 }
@@ -222,7 +238,11 @@ impl WeatherEngine {
                         grid_b[x] = (0.05 + sun * 0.12) * scale;
                     } else {
                         let star = ((xf * 1.7 + t * 2.1).sin() * (xf * 0.6 - t).cos()).max(0.0);
-                        let twinkle = if star > 0.72 { (star - 0.72) * 3.5 } else { 0.05 };
+                        let twinkle = if star > 0.72 {
+                            (star - 0.72) * 3.5
+                        } else {
+                            0.05
+                        };
                         grid_r[x] = (0.08 + twinkle * 0.5) * scale;
                         grid_g[x] = (0.10 + twinkle * 0.6) * scale;
                         grid_b[x] = (0.22 + twinkle * 0.78) * scale;
@@ -234,10 +254,9 @@ impl WeatherEngine {
                 let amp = (0.35 + params.intensity.clamp(0.0, 1.0) * 0.65) * scale;
                 for x in 0..GRID_W {
                     let xf = x as f32;
-                    let wave = (0.5
-                        + 0.3 * (xf * 0.09 + t).sin()
-                        + 0.2 * (xf * 0.19 - t * 0.7).cos())
-                    .clamp(0.0, 1.0);
+                    let wave =
+                        (0.5 + 0.3 * (xf * 0.09 + t).sin() + 0.2 * (xf * 0.19 - t * 0.7).cos())
+                            .clamp(0.0, 1.0);
                     let v = wave * amp;
                     grid_r[x] = v * (0.65 - cold_bias * 0.1);
                     grid_g[x] = v * 0.75;
@@ -249,109 +268,109 @@ impl WeatherEngine {
             | WeatherEffect::Snow
             | WeatherEffect::Blizzard
             | WeatherEffect::Storm => {
-                                let wobble_t = self.tick as f32 * 0.08;
-let is_snow = matches!(
-    params.effect,
-    WeatherEffect::SnowLight | WeatherEffect::Snow
-);
-let grid_w_f = GRID_W as f32;
-let grid_h_f = GRID_H as f32;
+                let wobble_t = self.tick as f32 * 0.08;
+                let is_snow = matches!(
+                    params.effect,
+                    WeatherEffect::SnowLight | WeatherEffect::Snow
+                );
+                let grid_w_f = GRID_W as f32;
+                let grid_h_f = GRID_H as f32;
 
-// Направление ветра в градусах (0..360): в метеорологии ветер дует *из* указанного направления,
-// поэтому вектор переноса на ленте берём с противоположным знаком по синусу.
-let dir_rad = params.wind_dir_deg.rem_euclid(360.0).to_radians();
-let wind_speed = params.wind_ms.clamp(0.0, 25.0);
-let wind_push = -dir_rad.sin() * (wind_speed * 0.14);
-let gust_boost = if matches!(params.effect, WeatherEffect::Blizzard) {
-    wind_push * 1.35 + wind_push.signum() * 0.65
-} else {
-    wind_push
-};
-let blend = if matches!(params.effect, WeatherEffect::Blizzard) {
-    0.16
-} else {
-    0.08
-};
+                // Направление ветра в градусах (0..360): в метеорологии ветер дует *из* указанного направления,
+                // поэтому вектор переноса на ленте берём с противоположным знаком по синусу.
+                let dir_rad = params.wind_dir_deg.rem_euclid(360.0).to_radians();
+                let wind_speed = params.wind_ms.clamp(0.0, 25.0);
+                let wind_push = -dir_rad.sin() * (wind_speed * 0.14);
+                let gust_boost = if matches!(params.effect, WeatherEffect::Blizzard) {
+                    wind_push * 1.35 + wind_push.signum() * 0.65
+                } else {
+                    wind_push
+                };
+                let blend = if matches!(params.effect, WeatherEffect::Blizzard) {
+                    0.16
+                } else {
+                    0.08
+                };
 
-let mut rng = self.rng;
-let next_f32 = |state: &mut u64| -> f32 {
-    let mut x = *state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    *state = x;
-    (x >> 32) as f32 / (u32::MAX as f32)
-};
+                let mut rng = self.rng;
+                let next_f32 = |state: &mut u64| -> f32 {
+                    let mut x = *state;
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    *state = x;
+                    (x >> 32) as f32 / (u32::MAX as f32)
+                };
 
-for i in 0..self.particles.len() {
-    let (px, py, pvx, pvy, psize) = {
-        let p = &self.particles[i];
-        (p.x, p.y, p.vx, p.vy, p.size)
-    };
+                for i in 0..self.particles.len() {
+                    let (px, py, pvx, pvy, psize) = {
+                        let p = &self.particles[i];
+                        (p.x, p.y, p.vx, p.vy, p.size)
+                    };
 
-    let base_vx = match params.effect {
-        WeatherEffect::Rain | WeatherEffect::Storm => gust_boost * 0.45,
-        WeatherEffect::SnowLight => gust_boost * 0.35,
-        WeatherEffect::Snow => gust_boost * 0.55,
-        WeatherEffect::Blizzard => gust_boost,
-        WeatherEffect::Clear | WeatherEffect::Clouds => 0.0,
-    };
-    let smooth_vx = pvx + (base_vx - pvx) * blend;
+                    let base_vx = match params.effect {
+                        WeatherEffect::Rain | WeatherEffect::Storm => gust_boost * 0.45,
+                        WeatherEffect::SnowLight => gust_boost * 0.35,
+                        WeatherEffect::Snow => gust_boost * 0.55,
+                        WeatherEffect::Blizzard => gust_boost,
+                        WeatherEffect::Clear | WeatherEffect::Clouds => 0.0,
+                    };
+                    let smooth_vx = pvx + (base_vx - pvx) * blend;
 
-    let sway = if is_snow {
-        (wobble_t + py * 0.5).sin() * 0.25
-    } else {
-        0.0
-    };
-    let mut nx = px + smooth_vx + sway;
-    let mut ny = py + pvy;
+                    let sway = if is_snow {
+                        (wobble_t + py * 0.5).sin() * 0.25
+                    } else {
+                        0.0
+                    };
+                    let mut nx = px + smooth_vx + sway;
+                    let mut ny = py + pvy;
 
-    if nx < 0.0 {
-        nx += grid_w_f;
-    } else if nx >= grid_w_f {
-        nx -= grid_w_f;
-    }
-    if ny >= grid_h_f {
-        ny = 0.0;
-        nx = next_f32(&mut rng) * grid_w_f;
-    }
+                    if nx < 0.0 {
+                        nx += grid_w_f;
+                    } else if nx >= grid_w_f {
+                        nx -= grid_w_f;
+                    }
+                    if ny >= grid_h_f {
+                        ny = 0.0;
+                        nx = next_f32(&mut rng) * grid_w_f;
+                    }
 
-    {
-        let p = &mut self.particles[i];
-        p.x = nx;
-        p.y = ny;
-        p.vx = smooth_vx;
-    }
+                    {
+                        let p = &mut self.particles[i];
+                        p.x = nx;
+                        p.y = ny;
+                        p.vx = smooth_vx;
+                    }
 
-    let col = (nx as usize).min(GRID_W - 1);
-    let weight = (1.0 - (ny / grid_h_f) * 0.35) * psize * scale;
-    match params.effect {
-        WeatherEffect::Rain => {
-            grid_r[col] += weight * 0.25;
-            grid_g[col] += weight * 0.65;
-            grid_b[col] += weight * 1.0;
-        }
-        WeatherEffect::Storm => {
-            grid_r[col] += weight * 0.30;
-            grid_g[col] += weight * 0.55;
-            grid_b[col] += weight * 1.0;
-        }
-        WeatherEffect::SnowLight | WeatherEffect::Snow => {
-            grid_r[col] += weight * 0.85;
-            grid_g[col] += weight * 0.92;
-            grid_b[col] += weight * 1.0;
-        }
-        WeatherEffect::Blizzard => {
-            grid_r[col] += weight * 0.75;
-            grid_g[col] += weight * 0.88;
-            grid_b[col] += weight * 1.0;
-        }
-        _ => {}
-    }
-}
-self.rng = rng;
+                    let col = (nx as usize).min(GRID_W - 1);
+                    let weight = (1.0 - (ny / grid_h_f) * 0.35) * psize * scale;
+                    match params.effect {
+                        WeatherEffect::Rain => {
+                            grid_r[col] += weight * 0.25;
+                            grid_g[col] += weight * 0.65;
+                            grid_b[col] += weight * 1.0;
+                        }
+                        WeatherEffect::Storm => {
+                            grid_r[col] += weight * 0.30;
+                            grid_g[col] += weight * 0.55;
+                            grid_b[col] += weight * 1.0;
+                        }
+                        WeatherEffect::SnowLight | WeatherEffect::Snow => {
+                            grid_r[col] += weight * 0.85;
+                            grid_g[col] += weight * 0.92;
+                            grid_b[col] += weight * 1.0;
+                        }
+                        WeatherEffect::Blizzard => {
+                            grid_r[col] += weight * 0.75;
+                            grid_g[col] += weight * 0.88;
+                            grid_b[col] += weight * 1.0;
+                        }
+                        _ => {}
+                    }
+                }
+                self.rng = rng;
 
-                                if matches!(params.effect, WeatherEffect::Storm) {
+                if matches!(params.effect, WeatherEffect::Storm) {
                     let flash = self.step_flash_with_threshold(params.flashes, 0.015);
                     if flash > 0.0 {
                         for x in 0..GRID_W {
@@ -439,7 +458,7 @@ self.rng = rng;
 mod tests {
     use super::*;
 
-        #[test]
+    #[test]
     fn storm_flash_triggers_decays_and_respects_clamp() {
         let mut engine = WeatherEngine::new(12345);
         let cal = CalibrationData::default();

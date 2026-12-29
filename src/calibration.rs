@@ -147,7 +147,10 @@ mod tests {
         let loaded = CalibrationData::load_or_default(&dir);
 
         assert_eq!(loaded, cal);
-        assert_eq!(loaded.physical_index(0, false), Some(PANEL_LED_COUNT - 1 - 5));
+        assert_eq!(
+            loaded.physical_index(0, false),
+            Some(PANEL_LED_COUNT - 1 - 5)
+        );
         assert_eq!(loaded.physical_index(2, false), None);
 
         let _ = fs::remove_dir_all(&dir);
