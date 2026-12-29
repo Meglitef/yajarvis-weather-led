@@ -8,10 +8,12 @@ mod weather;
 use calibration::CalibrationData;
 use config::{MAX_CHANNEL, Settings};
 use engine::{LogoMode, RenderParams, WeatherEffect, WeatherEngine};
-use framebuffer::{Frame, FrameBuffer, MockFb, PanelGuard, PanelState, clamp_frame};
+use framebuffer::{FrameBuffer, MockFb, PanelGuard, PanelState};
 use jarvis_plugin_sdk::Plugin;
 use jarvis_plugin_sdk::process::{HostLink, Init, serve_rpc};
-use panel::{PanelContext, RuntimeCmd, RuntimeSnapshot, handle_panel_action};
+use panel::{
+    DEMO_STEP_SECS, PanelContext, RuntimeCmd, RuntimeSnapshot, demo_effects, handle_panel_action,
+};
 use serde_json::{Map, Value, json};
 use std::future::Future;
 use std::path::PathBuf;
@@ -206,7 +208,7 @@ fn spawn_runtime_loop(
     dialog_active: Arc<RwLock<bool>>,
     mut cmd_rx: mpsc::UnboundedReceiver<RuntimeCmd>,
 ) {
-    const PREVIEW_TTL: Duration = Duration::from_secs(90);
+    const DEMO_STEP_DURATION: Duration = Duration::from_secs(DEMO_STEP_SECS);
     const EFFECT_TTL: Duration = Duration::from_secs(60);
 
     tokio::spawn(async move {
@@ -234,8 +236,9 @@ fn spawn_runtime_loop(
         }
 
         let mut engine = WeatherEngine::new(0x5EED_2026);
-        let mut preview_frame: Option<Frame> = None;
-        let mut preview_until: Option<Instant> = None;
+        let mut demo_queue: Vec<WeatherEffect> = Vec::new();
+        let mut demo_index: usize = 0;
+        let mut demo_step_started: Option<Instant> = None;
         let mut override_until: Option<Instant> = None;
         let mut frame_ticker = tokio::time::interval(Duration::from_millis(33)); // ~30 FPS
         let mut last_weather_fetch = Instant::now() - Duration::from_secs(3600);
@@ -247,8 +250,9 @@ fn spawn_runtime_loop(
                         last_weather_fetch = Instant::now() - Duration::from_secs(3600);
                     }
                     RuntimeCmd::Off => {
-                        preview_frame = None;
-                        preview_until = None;
+                        demo_queue.clear();
+                        demo_index = 0;
+                        demo_step_started = None;
                         override_until = None;
                         let _ = guard.release_if_ours();
                         if let Ok(mut g) = snapshot.write() {
@@ -258,45 +262,60 @@ fn spawn_runtime_loop(
                         }
                     }
                     RuntimeCmd::ResumeWeather => {
-                        preview_frame = None;
-                        preview_until = None;
+                        demo_queue.clear();
+                        demo_index = 0;
+                        demo_step_started = None;
                         override_until = None;
                         if let Ok(mut g) = snapshot.write() {
                             g.enabled = true;
                             g.override_effect = None;
                         }
                     }
+                    RuntimeCmd::StartEffectDemo => {
+                        let list = demo_effects();
+                        if let Some(&first) = list.first() {
+                            demo_queue = list;
+                            demo_index = 0;
+                            demo_step_started = Some(Instant::now());
+                            override_until = None;
+                            if let Ok(mut g) = snapshot.write() {
+                                g.enabled = true;
+                                g.override_effect = Some(first);
+                            }
+                        }
+                    }
                     RuntimeCmd::SetOverrideEffect(fx) => {
-                        preview_frame = None;
-                        preview_until = None;
+                        demo_queue.clear();
+                        demo_index = 0;
+                        demo_step_started = None;
                         override_until = fx.map(|_| Instant::now() + EFFECT_TTL);
                         if let Ok(mut g) = snapshot.write() {
                             g.enabled = true;
                             g.override_effect = fx;
                         }
                     }
-                    RuntimeCmd::SetCalibrationPreview(frame) => match frame {
-                        Some(f) => {
-                            preview_frame = Some(clamp_frame(&f));
-                            preview_until = Some(Instant::now() + PREVIEW_TTL);
-                            if let Ok(mut g) = snapshot.write() {
-                                g.enabled = true;
-                            }
-                        }
-                        None => {
-                            preview_frame = None;
-                            preview_until = None;
-                        }
-                    },
                 }
             }
 
             let now = Instant::now();
-            if preview_until.is_some_and(|t| now >= t) {
-                preview_frame = None;
-                preview_until = None;
-            }
-            if override_until.is_some_and(|t| now >= t) {
+            if let Some(started) = demo_step_started {
+                if now.duration_since(started) >= DEMO_STEP_DURATION {
+                    demo_index += 1;
+                    if let Some(&next_fx) = demo_queue.get(demo_index) {
+                        demo_step_started = Some(now);
+                        if let Ok(mut g) = snapshot.write() {
+                            g.override_effect = Some(next_fx);
+                        }
+                    } else {
+                        demo_queue.clear();
+                        demo_index = 0;
+                        demo_step_started = None;
+                        if let Ok(mut g) = snapshot.write() {
+                            g.override_effect = None;
+                        }
+                    }
+                }
+            } else if override_until.is_some_and(|t| now >= t) {
                 override_until = None;
                 if let Ok(mut g) = snapshot.write() {
                     g.override_effect = None;
@@ -338,7 +357,7 @@ fn spawn_runtime_loop(
                             if let Ok(mut g) = snapshot.write() {
                                 g.weather = fetched;
                                 g.last_error = None;
-                                if override_until.is_none() {
+                                if demo_step_started.is_none() && override_until.is_none() {
                                     g.override_effect = None;
                                 }
                             }
@@ -362,25 +381,21 @@ fn spawn_runtime_loop(
                 continue;
             }
 
-            let frame = if let Some(pf) = preview_frame {
-                pf
-            } else {
-                let params = RenderParams {
-                    effect: override_effect.unwrap_or(weather.effect),
-                    intensity: weather.intensity,
-                    wind_ms: weather.wind_ms,
-                    wind_dir_deg: weather.wind_dir_deg,
-                    temp_c: weather.temp_c,
-                    is_day: weather.is_day,
-                    brightness: settings.brightness,
-                    night_dim: settings.night_dim,
-                    is_night_msk: WeatherLedPlugin::is_night_msk_now(),
-                    mirror: settings.mirror,
-                    flashes: settings.flashes,
-                    logo_mode: LogoMode::from_setting(&settings.logo_mode),
-                };
-                engine.render_frame(&params, &cal)
+            let params = RenderParams {
+                effect: override_effect.unwrap_or(weather.effect),
+                intensity: weather.intensity,
+                wind_ms: weather.wind_ms,
+                wind_dir_deg: weather.wind_dir_deg,
+                temp_c: weather.temp_c,
+                is_day: weather.is_day,
+                brightness: settings.brightness,
+                night_dim: settings.night_dim,
+                is_night_msk: WeatherLedPlugin::is_night_msk_now(),
+                mirror: settings.mirror,
+                flashes: settings.flashes,
+                logo_mode: LogoMode::from_setting(&settings.logo_mode),
             };
+            let frame = engine.render_frame(&params, &cal);
 
             match guard.present_at(&frame, Instant::now(), settings.yield_dialog) {
                 Ok(state) => {
@@ -428,8 +443,6 @@ async fn main() {
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let panel_ctx = PanelContext {
-            cal_cursor: Arc::new(RwLock::new(0)),
-            data_dir: data_dir.clone(),
             snapshot: Arc::clone(&snapshot),
             cmd_tx: cmd_tx.clone(),
         };
