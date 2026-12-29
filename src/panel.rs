@@ -9,6 +9,13 @@ use tokio::sync::mpsc;
 
 pub const DEMO_STEP_SECS: u64 = 12;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DemoStep {
+    pub effect: WeatherEffect,
+    pub is_day: bool,
+    pub label: &'static str,
+}
+
 #[derive(Debug, Clone)]
 pub enum RuntimeCmd {
     RefreshWeather,
@@ -36,19 +43,73 @@ pub struct PanelContext {
     pub cmd_tx: mpsc::UnboundedSender<RuntimeCmd>,
 }
 
-pub fn demo_effects() -> Vec<WeatherEffect> {
-    [
-        "ясно",
-        "облачно",
-        "дождь",
-        "небольшой снег",
-        "снег",
-        "метель",
-        "гроза",
+pub fn demo_steps() -> Vec<DemoStep> {
+    vec![
+        DemoStep {
+            effect: WeatherEffect::Clear,
+            is_day: true,
+            label: "Ясно (день)",
+        },
+        DemoStep {
+            effect: WeatherEffect::Clear,
+            is_day: false,
+            label: "Ясно (вечер — звёзды)",
+        },
+        DemoStep {
+            effect: WeatherEffect::Clouds,
+            is_day: true,
+            label: "Облачно",
+        },
+        DemoStep {
+            effect: WeatherEffect::LightRain,
+            is_day: true,
+            label: "Небольшой дождь",
+        },
+        DemoStep {
+            effect: WeatherEffect::Rain,
+            is_day: true,
+            label: "Дождь",
+        },
+        DemoStep {
+            effect: WeatherEffect::HeavyRain,
+            is_day: true,
+            label: "Сильный дождь",
+        },
+        DemoStep {
+            effect: WeatherEffect::Storm,
+            is_day: true,
+            label: "Гроза",
+        },
+        DemoStep {
+            effect: WeatherEffect::SnowLight,
+            is_day: true,
+            label: "Небольшой снег",
+        },
+        DemoStep {
+            effect: WeatherEffect::Snow,
+            is_day: true,
+            label: "Снег",
+        },
+        DemoStep {
+            effect: WeatherEffect::HeavySnow,
+            is_day: true,
+            label: "Сильный снег",
+        },
+        DemoStep {
+            effect: WeatherEffect::Blizzard,
+            is_day: true,
+            label: "Метель",
+        },
     ]
-    .iter()
-    .filter_map(|slug| WeatherEffect::from_slug(slug))
-    .collect()
+}
+
+fn demo_sequence_text(steps: &[DemoStep]) -> String {
+    steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| format!("{}. {}", i + 1, s.label))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn trim_message(msg: String) -> String {
@@ -110,11 +171,13 @@ pub fn handle_panel_action(ctx: &PanelContext, payload: &Value) -> Result<Value,
             Ok(json!({ "message": trim_message(msg) }))
         }
         "test-effects" => {
-            let count = demo_effects().len();
+            let steps = demo_steps();
+            let seq = demo_sequence_text(&steps);
             let _ = ctx.cmd_tx.send(RuntimeCmd::StartEffectDemo);
             Ok(json!({
                 "message": trim_message(format!(
-                    "Запущен тест эффектов: {count} анимаций по {DEMO_STEP_SECS} с, затем возврат к погоде."
+                    "Тест эффектов ({} x {DEMO_STEP_SECS} с): {seq}. Затем возврат к погоде.",
+                    steps.len()
                 ))
             }))
         }
@@ -140,7 +203,7 @@ pub fn handle_panel_action(ctx: &PanelContext, payload: &Value) -> Result<Value,
                 snap.weather.city_label.as_str()
             };
             let msg = format!(
-                "Статус: включено={}, режим={:?}, эффект={}, WMO={}, {:.1}°C, ветер {:.1} м/с, город={}, яркость={}, ошибка={}.",
+                "Статус: включено={}, режим={:?}, эффект={}, WMO={}, {:.1}°C, ветер {:.1} м/с, город={}, яркость={}, звёзды={:02}:00–{:02}:00, ошибка={}.",
                 snap.enabled,
                 snap.panel_state,
                 active_fx,
@@ -149,6 +212,8 @@ pub fn handle_panel_action(ctx: &PanelContext, payload: &Value) -> Result<Value,
                 snap.weather.wind_ms,
                 city,
                 snap.settings.brightness,
+                snap.settings.stars_start_hour,
+                snap.settings.stars_end_hour,
                 err_part
             );
             Ok(json!({ "message": trim_message(msg) }))
@@ -179,10 +244,16 @@ mod tests {
             cmd_tx: tx,
         };
 
-        assert_eq!(demo_effects().len(), 7);
+        assert_eq!(demo_steps().len(), 11);
 
         let demo_resp = handle_panel_action(&ctx, &json!({ "action": "test-effects" })).unwrap();
         assert!(demo_resp.get("prompt").is_none());
+        assert!(
+            demo_resp["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("11. Метель")
+        );
         assert!(matches!(
             rx.try_recv().unwrap(),
             RuntimeCmd::StartEffectDemo
@@ -193,7 +264,6 @@ mod tests {
         assert!(resume_resp.get("prompt").is_none());
         assert!(matches!(rx.try_recv().unwrap(), RuntimeCmd::ResumeWeather));
 
-        // Удалённые действия больше не отправляют команды и не возвращают prompt
         for removed in ["off", "calibrate", "calibrate-full"] {
             let resp = handle_panel_action(&ctx, &json!({ "action": removed })).unwrap();
             assert!(resp.get("prompt").is_none());

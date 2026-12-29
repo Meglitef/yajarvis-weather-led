@@ -12,7 +12,8 @@ use framebuffer::{FrameBuffer, MockFb, PanelGuard, PanelState};
 use jarvis_plugin_sdk::Plugin;
 use jarvis_plugin_sdk::process::{HostLink, Init, serve_rpc};
 use panel::{
-    DEMO_STEP_SECS, PanelContext, RuntimeCmd, RuntimeSnapshot, demo_effects, handle_panel_action,
+    DEMO_STEP_SECS, DemoStep, PanelContext, RuntimeCmd, RuntimeSnapshot, demo_steps,
+    handle_panel_action,
 };
 use serde_json::{Map, Value, json};
 use std::future::Future;
@@ -43,13 +44,33 @@ impl WeatherLedPlugin {
     }
 
     fn is_night_msk_now() -> bool {
-        let secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let msk_secs = (secs + 3 * 3600) % 86_400;
-        let hour = msk_secs / 3600;
+        let hour = Self::local_hour_for_offset(3 * 3600);
         hour >= 23 || hour < 8
+    }
+
+    fn local_hour_for_offset(utc_offset_secs: i32) -> u8 {
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let local_secs = (now_secs + utc_offset_secs as i64).rem_euclid(86_400);
+        (local_secs / 3600) as u8
+    }
+
+    fn is_hour_in_interval(hour: u8, start_hour: u8, end_hour: u8) -> bool {
+        if start_hour == end_hour {
+            return false;
+        }
+        if start_hour < end_hour {
+            hour >= start_hour && hour < end_hour
+        } else {
+            hour >= start_hour || hour < end_hour
+        }
+    }
+
+    fn is_starry_sky_now(utc_offset_secs: i32, start_hour: u8, end_hour: u8) -> bool {
+        let local_hour = Self::local_hour_for_offset(utc_offset_secs);
+        Self::is_hour_in_interval(local_hour, start_hour, end_hour)
     }
 
     fn parse_effect_command(phrase: &str) -> Option<WeatherEffect> {
@@ -136,6 +157,8 @@ impl Plugin for WeatherLedPlugin {
                             "wind_ms": snap.weather.wind_ms,
                             "city": snap.weather.city_label,
                             "brightness": snap.settings.brightness,
+                            "stars_start_hour": snap.settings.stars_start_hour,
+                            "stars_end_hour": snap.settings.stars_end_hour,
                             "max_channel": MAX_CHANNEL,
                             "last_error": snap.last_error
                         }));
@@ -236,9 +259,10 @@ fn spawn_runtime_loop(
         }
 
         let mut engine = WeatherEngine::new(0x5EED_2026);
-        let mut demo_queue: Vec<WeatherEffect> = Vec::new();
+        let mut demo_queue: Vec<DemoStep> = Vec::new();
         let mut demo_index: usize = 0;
         let mut demo_step_started: Option<Instant> = None;
+        let mut demo_is_day: Option<bool> = None;
         let mut override_until: Option<Instant> = None;
         let mut frame_ticker = tokio::time::interval(Duration::from_millis(33)); // ~30 FPS
         let mut last_weather_fetch = Instant::now() - Duration::from_secs(3600);
@@ -253,6 +277,7 @@ fn spawn_runtime_loop(
                         demo_queue.clear();
                         demo_index = 0;
                         demo_step_started = None;
+                        demo_is_day = None;
                         override_until = None;
                         let _ = guard.release_if_ours();
                         if let Ok(mut g) = snapshot.write() {
@@ -265,6 +290,7 @@ fn spawn_runtime_loop(
                         demo_queue.clear();
                         demo_index = 0;
                         demo_step_started = None;
+                        demo_is_day = None;
                         override_until = None;
                         if let Ok(mut g) = snapshot.write() {
                             g.enabled = true;
@@ -272,15 +298,16 @@ fn spawn_runtime_loop(
                         }
                     }
                     RuntimeCmd::StartEffectDemo => {
-                        let list = demo_effects();
+                        let list = demo_steps();
                         if let Some(&first) = list.first() {
                             demo_queue = list;
                             demo_index = 0;
                             demo_step_started = Some(Instant::now());
+                            demo_is_day = Some(first.is_day);
                             override_until = None;
                             if let Ok(mut g) = snapshot.write() {
                                 g.enabled = true;
-                                g.override_effect = Some(first);
+                                g.override_effect = Some(first.effect);
                             }
                         }
                     }
@@ -288,6 +315,7 @@ fn spawn_runtime_loop(
                         demo_queue.clear();
                         demo_index = 0;
                         demo_step_started = None;
+                        demo_is_day = None;
                         override_until = fx.map(|_| Instant::now() + EFFECT_TTL);
                         if let Ok(mut g) = snapshot.write() {
                             g.enabled = true;
@@ -301,15 +329,17 @@ fn spawn_runtime_loop(
             if let Some(started) = demo_step_started {
                 if now.duration_since(started) >= DEMO_STEP_DURATION {
                     demo_index += 1;
-                    if let Some(&next_fx) = demo_queue.get(demo_index) {
+                    if let Some(&next_step) = demo_queue.get(demo_index) {
                         demo_step_started = Some(now);
+                        demo_is_day = Some(next_step.is_day);
                         if let Ok(mut g) = snapshot.write() {
-                            g.override_effect = Some(next_fx);
+                            g.override_effect = Some(next_step.effect);
                         }
                     } else {
                         demo_queue.clear();
                         demo_index = 0;
                         demo_step_started = None;
+                        demo_is_day = None;
                         if let Ok(mut g) = snapshot.write() {
                             g.override_effect = None;
                         }
@@ -381,13 +411,34 @@ fn spawn_runtime_loop(
                 continue;
             }
 
+            let active_effect = override_effect.unwrap_or(weather.effect);
+            let is_demo = demo_step_started.is_some();
+            let effective_is_day = match demo_is_day {
+                Some(day) => day,
+                None => !WeatherLedPlugin::is_starry_sky_now(
+                    weather.utc_offset_secs,
+                    settings.stars_start_hour,
+                    settings.stars_end_hour,
+                ),
+            };
+            let effective_wind = if is_demo {
+                if matches!(active_effect, WeatherEffect::Blizzard) {
+                    11.0
+                } else {
+                    weather.wind_ms.max(4.0)
+                }
+            } else {
+                weather.wind_ms
+            };
+            let effective_intensity = if is_demo { 0.75 } else { weather.intensity };
+
             let params = RenderParams {
-                effect: override_effect.unwrap_or(weather.effect),
-                intensity: weather.intensity,
-                wind_ms: weather.wind_ms,
+                effect: active_effect,
+                intensity: effective_intensity,
+                wind_ms: effective_wind,
                 wind_dir_deg: weather.wind_dir_deg,
                 temp_c: weather.temp_c,
-                is_day: weather.is_day,
+                is_day: effective_is_day,
                 brightness: settings.brightness,
                 night_dim: settings.night_dim,
                 is_night_msk: WeatherLedPlugin::is_night_msk_now(),
@@ -468,5 +519,29 @@ async fn main() {
     if let Err(err) = result {
         eprintln!("weather-led rpc error: {err}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WeatherLedPlugin;
+
+    #[test]
+    fn starry_sky_interval_handles_midnight_wrap_and_disable() {
+        // Интервал через полночь: 19:00..06:00
+        assert!(!WeatherLedPlugin::is_hour_in_interval(18, 19, 6));
+        assert!(WeatherLedPlugin::is_hour_in_interval(19, 19, 6));
+        assert!(WeatherLedPlugin::is_hour_in_interval(23, 19, 6));
+        assert!(WeatherLedPlugin::is_hour_in_interval(0, 19, 6));
+        assert!(WeatherLedPlugin::is_hour_in_interval(5, 19, 6));
+        assert!(!WeatherLedPlugin::is_hour_in_interval(6, 19, 6));
+
+        // Обычный интервал: 20:00..23:00
+        assert!(!WeatherLedPlugin::is_hour_in_interval(19, 20, 23));
+        assert!(WeatherLedPlugin::is_hour_in_interval(20, 20, 23));
+        assert!(!WeatherLedPlugin::is_hour_in_interval(23, 20, 23));
+
+        // Одинаковые часы — звёздное небо отключено
+        assert!(!WeatherLedPlugin::is_hour_in_interval(22, 19, 19));
     }
 }

@@ -26,6 +26,7 @@ pub struct WeatherState {
     pub wind_dir_deg: f32,
     pub temp_c: f32,
     pub is_day: bool,
+    pub utc_offset_secs: i32,
     pub city_label: String,
 }
 
@@ -39,6 +40,7 @@ impl Default for WeatherState {
             wind_dir_deg: 0.0,
             temp_c: 15.0,
             is_day: true,
+            utc_offset_secs: 3 * 3600,
             city_label: String::new(),
         }
     }
@@ -83,16 +85,12 @@ pub fn map_wmo_to_effect(
     snowfall_cm: f32,
     wind_ms: f32,
 ) -> (WeatherEffect, f32) {
-    let is_precip = matches!(
-        wmo_code,
-        51..=57 | 61..=67 | 71..=77 | 80..=82 | 85..=86 | 95 | 96 | 99
-    );
-
-    if is_precip && wind_ms >= 7.0 && !matches!(wmo_code, 95 | 96 | 99) {
+    let is_snow_code = matches!(wmo_code, 71..=77 | 85..=86);
+    if (is_snow_code || snowfall_cm > 0.0) && wind_ms >= 7.0 && !matches!(wmo_code, 95 | 96 | 99) {
         let base = if snowfall_cm > 0.0 {
-            (snowfall_cm / 4.0).clamp(0.4, 1.0)
+            (snowfall_cm / 4.0).clamp(0.45, 1.0)
         } else {
-            (precipitation_mm / 5.0).clamp(0.4, 1.0)
+            0.7
         };
         return (WeatherEffect::Blizzard, base);
     }
@@ -101,33 +99,49 @@ pub fn map_wmo_to_effect(
         0 => (WeatherEffect::Clear, 0.25),
         1 | 2 => (WeatherEffect::Clouds, 0.35),
         3 | 45 | 48 => (WeatherEffect::Clouds, 0.85),
-        51..=57 | 61 | 63 | 66 | 67 | 80 => {
+        51..=57 | 61 | 66 | 80 => {
             let inten = if precipitation_mm > 0.0 {
-                (precipitation_mm / 4.0).clamp(0.25, 0.85)
+                (precipitation_mm / 2.5).clamp(0.2, 0.55)
             } else {
-                0.45
+                0.35
+            };
+            (WeatherEffect::LightRain, inten)
+        }
+        63 | 67 | 81 => {
+            let inten = if precipitation_mm > 0.0 {
+                (precipitation_mm / 5.0).clamp(0.45, 0.85)
+            } else {
+                0.65
             };
             (WeatherEffect::Rain, inten)
         }
-        65 | 81 | 82 => {
-            let inten = (precipitation_mm / 6.0).clamp(0.75, 1.0);
-            (WeatherEffect::Rain, inten)
+        65 | 82 => {
+            let inten = (precipitation_mm / 6.0).clamp(0.8, 1.0);
+            (WeatherEffect::HeavyRain, inten)
         }
         71 | 77 | 85 => {
             let inten = if snowfall_cm > 0.0 {
-                (snowfall_cm / 2.0).clamp(0.25, 0.65)
+                (snowfall_cm / 2.0).clamp(0.25, 0.55)
             } else {
                 0.35
             };
             (WeatherEffect::SnowLight, inten)
         }
-        73 | 75 | 86 => {
+        73 => {
             let inten = if snowfall_cm > 0.0 {
-                (snowfall_cm / 3.5).clamp(0.55, 1.0)
+                (snowfall_cm / 3.0).clamp(0.5, 0.8)
             } else {
-                0.75
+                0.65
             };
             (WeatherEffect::Snow, inten)
+        }
+        75 | 86 => {
+            let inten = if snowfall_cm > 0.0 {
+                (snowfall_cm / 4.0).clamp(0.8, 1.0)
+            } else {
+                0.9
+            };
+            (WeatherEffect::HeavySnow, inten)
         }
         95 | 96 | 99 => {
             let inten = (precipitation_mm / 5.0).clamp(0.75, 1.0);
@@ -169,6 +183,10 @@ pub fn parse_forecast_json(body: &Value, city_label: String) -> Result<WeatherSt
         .get("snowfall")
         .and_then(Value::as_f64)
         .unwrap_or(0.0) as f32;
+    let utc_offset_secs = body
+        .get("utc_offset_seconds")
+        .and_then(Value::as_i64)
+        .unwrap_or(3 * 3600) as i32;
 
     let is_day = if let Some(flag) = current.get("is_day").and_then(Value::as_i64) {
         flag != 0
@@ -186,6 +204,7 @@ pub fn parse_forecast_json(body: &Value, city_label: String) -> Result<WeatherSt
         wind_dir_deg,
         temp_c,
         is_day,
+        utc_offset_secs,
         city_label,
     })
 }
@@ -380,30 +399,40 @@ mod tests {
     fn maps_wmo_codes_and_blizzard_threshold() {
         assert_eq!(map_wmo_to_effect(0, 0.0, 0.0, 1.0).0, WeatherEffect::Clear);
         assert_eq!(map_wmo_to_effect(2, 0.0, 0.0, 2.0).0, WeatherEffect::Clouds);
-        assert_eq!(map_wmo_to_effect(61, 1.5, 0.0, 3.0).0, WeatherEffect::Rain);
+        assert_eq!(
+            map_wmo_to_effect(61, 1.0, 0.0, 3.0).0,
+            WeatherEffect::LightRain
+        );
+        assert_eq!(map_wmo_to_effect(63, 2.5, 0.0, 4.0).0, WeatherEffect::Rain);
+        assert_eq!(
+            map_wmo_to_effect(65, 6.0, 0.0, 5.0).0,
+            WeatherEffect::HeavyRain
+        );
         assert_eq!(
             map_wmo_to_effect(71, 0.0, 0.5, 2.0).0,
             WeatherEffect::SnowLight
         );
-        assert_eq!(map_wmo_to_effect(75, 0.0, 2.0, 3.0).0, WeatherEffect::Snow);
+        assert_eq!(map_wmo_to_effect(73, 0.0, 1.5, 3.0).0, WeatherEffect::Snow);
+        assert_eq!(
+            map_wmo_to_effect(75, 0.0, 3.5, 3.0).0,
+            WeatherEffect::HeavySnow
+        );
         assert_eq!(
             map_wmo_to_effect(95, 3.0, 0.0, 12.0).0,
             WeatherEffect::Storm
         );
-        // Осадки при ветре >= 7 м/с превращаются в метель/косой дождь
+        // Снег при ветре >= 7 м/с превращается в метель, а дождь остаётся дождём
         assert_eq!(
             map_wmo_to_effect(73, 0.0, 1.5, 8.5).0,
             WeatherEffect::Blizzard
         );
-        assert_eq!(
-            map_wmo_to_effect(63, 2.0, 0.0, 7.0).0,
-            WeatherEffect::Blizzard
-        );
+        assert_eq!(map_wmo_to_effect(63, 2.0, 0.0, 7.0).0, WeatherEffect::Rain);
     }
 
     #[test]
     fn parses_forecast_fixture_and_daytime_fallback() {
         let fixture = json!({
+            "utc_offset_seconds": 10800,
             "current": {
                 "time": "2026-12-29T13:00",
                 "temperature_2m": -6.5,
@@ -422,6 +451,7 @@ mod tests {
         assert_eq!(state.effect, WeatherEffect::Blizzard);
         assert_eq!(state.wmo_code, 73);
         assert!(state.is_day);
+        assert_eq!(state.utc_offset_secs, 10800);
         assert_eq!(state.city_label, "Саранск");
         assert!((state.temp_c + 6.5).abs() < 1e-4);
     }
