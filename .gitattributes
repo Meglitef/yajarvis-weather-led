@@ -1,0 +1,4 @@
+﻿* text=auto
+.gitattributes text eol=lf
+Cargo.lock text eol=lf
+*.rs text eol=lf

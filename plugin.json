@@ -1,0 +1,91 @@
+{
+  "id": "weather-led",
+  "name": "Погода на панели Станции 2",
+  "version": "0.1.0",
+  "description": "Светодиодные анимации на панели Яндекс Станции 2: дождь, снег, метель, гроза, облачность и ясно. Скорость анимаций зависит от скорости ветра.",
+  "author": "Meglitef",
+  "kind": "rust",
+  "main": "weather-led",
+  "arch": "arm64",
+  "api": 2,
+  "min_core": "0.11.8",
+  "category": "info",
+  "icon": "cloud",
+  "provides": ["events", "commands", "tools"],
+  "permissions": ["events", "commands", "tools", "network"],
+  "network_allow": [
+    "api.open-meteo.com",
+    "geocoding-api.open-meteo.com"
+  ],
+  "settings": [
+    {
+      "key": "city",
+      "label": "Город или координаты",
+      "type": "text",
+      "default": "",
+      "hint": "Если пусто — город из настроек ассистента."
+    },
+    {
+      "key": "brightness",
+      "label": "Яркость",
+      "type": "range",
+      "min": 1,
+      "max": 30,
+      "step": 1,
+      "default": 18,
+      "hint": "Аппаратный предел — не выше 30 из 255 на каждый RGB-канал, белый канал всегда 0."
+    },
+    {
+      "key": "update_min",
+      "label": "Обновлять погоду, мин",
+      "type": "range",
+      "min": 5,
+      "max": 60,
+      "step": 1,
+      "default": 15
+    },
+    {
+      "key": "night_dim",
+      "label": "Приглушать ночью",
+      "type": "bool",
+      "default": true,
+      "hint": "С 23:00 до 08:00 по Москве яркость снижается."
+    },
+    {
+      "key": "yield_dialog",
+      "label": "Уступать панель диалогу",
+      "type": "bool",
+      "default": true,
+      "hint": "Во время «слушает / думает / говорит» панель отдаётся Джарвису, затем пауза 400 мс тишины."
+    },
+    {
+      "key": "logo_mode",
+      "label": "Логотип 84–88",
+      "type": "select",
+      "default": "Выкл",
+      "options": ["Выкл", "Мягкий фон погоды", "Индикатор эффекта"],
+      "hint": "По умолчанию логотип погашен; остальные режимы не превышают предел 30 на канал."
+    },
+    {
+      "key": "mirror",
+      "label": "Отразить панель",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "flashes",
+      "label": "Вспышки при грозе",
+      "type": "bool",
+      "default": true
+    }
+  ],
+  "actions": [
+    { "id": "check", "label": "Проверить панель" },
+    { "id": "test-effects", "label": "Тест эффекта" },
+    { "id": "calibrate", "label": "Калибровка: группы / углы" },
+    { "id": "calibrate-full", "label": "Калибровка по светодиодам" },
+    { "id": "refresh-weather", "label": "Обновить погоду" },
+    { "id": "off", "label": "Погасить" },
+    { "id": "status", "label": "Статус" }
+  ]
+}

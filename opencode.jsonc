@@ -1,0 +1,30 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "plan",
+  "instructions": [
+    "PLAN.md"
+  ],
+  "permissions": [
+    // В V2 доступ за пределы проекта по умолчанию открыт — явно возвращаем запрос подтверждения
+    { "action": "external_directory", "resource": "*", "effect": "ask" },
+
+    // Спрашивать перед любой правкой файлов, но жёстко запретить изменения в справочнике ref/
+    { "action": "edit", "resource": "*", "effect": "ask" },
+    { "action": "edit", "resource": "ref/**", "effect": "deny" },
+
+    // По умолчанию спрашивать перед запуском любой команды терминала
+    { "action": "shell", "resource": "*", "effect": "ask" },
+
+    // Разрешить без лишних вопросов только безопасные локальные проверки
+    { "action": "shell", "resource": "git status *", "effect": "allow" },
+    { "action": "shell", "resource": "git diff *", "effect": "allow" },
+    { "action": "shell", "resource": "cargo check *", "effect": "allow" },
+    { "action": "shell", "resource": "cargo test *", "effect": "allow" },
+
+    // Жёсткий запрет опасного удаления и обязательный запрос перед доступом к Станции 2
+    { "action": "shell", "resource": "rm -rf *", "effect": "deny" },
+    { "action": "shell", "resource": "ssh *", "effect": "ask" },
+    { "action": "shell", "resource": "scp *", "effect": "ask" },
+    { "action": "shell", "resource": "adb *", "effect": "ask" }
+  ]
+}
